@@ -1,0 +1,389 @@
+---
+title: "Homework6"
+author: "Yuner Rao"
+format:
+  html:
+    self-contained: true   
+    code-fold: true       
+    code-summary: "Show the code"
+---
+
+## Problem 1(a)
+
+```{r}
+library(Rcpp)
+
+cppFunction('
+double C_skewness(NumericVector x) {
+  int n = x.size();
+  double sum = 0.0;
+
+  // Calculate the sample mean
+  for (int i = 0; i < n; i++) {
+    sum += x[i];
+  }
+  double mean = sum / n;
+
+  // Calculate the second and third central moments
+  double m2 = 0.0;
+  double m3 = 0.0;
+
+  for (int i = 0; i < n; i++) {
+    double d = x[i] - mean;
+    m2 += d * d;
+    m3 += d * d * d;
+  }
+
+  m2 = m2 / n;
+  m3 = m3 / n;
+
+  // Calculate sample skewness
+  return m3 / pow(m2, 1.5);
+}
+')
+```
+
+The `C_skewness()` function uses two C++ loops to calculate the sample mean and the second and third central moments. The sample skewness is then calculated using the given formula. All calculations are performed directly in C++.
+
+## Problem 1(b)
+
+```{r}
+R_skewness <- function(x) {
+  # Calculate the sample mean
+  x_mean <- mean(x)
+  # Calculate deviations 
+  d <- x - x_mean
+  # Calculate the second and third mean
+  m2 <- mean(d^2)
+  m3 <- mean(d^3)
+  # Calculate sample skewness
+  return(m3 / m2^(3/2))
+}
+```
+
+The `R_skewness()` function uses base R vectorized operations to calculate the sample mean and the second and third central moments. It returns the sample skewness using the same formula as `C_skewness()`.
+
+## Problem 1(c)
+
+```{r}
+set.seed(506)
+# Generate a numerical vector
+x <- rnorm(1000)
+# Calculate sample skewness using both functions
+c_result <- C_skewness(x)
+r_result <- R_skewness(x)
+c_result
+r_result
+
+# Compare
+all.equal(c_result, r_result)
+```
+
+Both `C_skewness()` and `R_skewness()` return a sample skewness of 0.02994696. The `all.equal()` function returns `TRUE`, confirming that the two implementations produce numerically equivalent results for the generated vector. The skewness is close to zero, which is consistent with the symmetry of the standard normal distribution.
+
+## Problem 1(d)
+
+```{r}
+#install.packages("microbenchmark")
+```
+
+```{r}
+library(microbenchmark)
+set.seed(506)
+# Generate numerical vectors
+x1 <- rnorm(10^3)
+x2 <- rnorm(10^5)
+x3 <- rnorm(10^6)
+
+#for n = 1,000
+bench1 <- microbenchmark(
+  Cpp = C_skewness(x1),
+  R = R_skewness(x1),
+  times = 100
+)
+
+#for n = 100,000
+bench2 <- microbenchmark(
+  Cpp = C_skewness(x2),
+  R = R_skewness(x2),
+  times = 100
+)
+
+#for n = 1,000,000
+bench3 <- microbenchmark(
+  Cpp = C_skewness(x3),
+  R = R_skewness(x3),
+  times = 100
+)
+# Extract median execution times 
+s1 <- summary(bench1, unit = "ms")
+s2 <- summary(bench2, unit = "ms")
+s3 <- summary(bench3, unit = "ms")
+# Create a results table
+results <- data.frame(
+  Vector_Length = c(10^3, 10^5, 10^6),
+  Cpp_Time_ms = c(
+    s1$median[s1$expr == "Cpp"],
+    s2$median[s2$expr == "Cpp"],
+    s3$median[s3$expr == "Cpp"]
+  ),
+  R_Time_ms = c(
+    s1$median[s1$expr == "R"],
+    s2$median[s2$expr == "R"],
+    s3$median[s3$expr == "R"]
+  )
+)
+
+# Calculate speedup
+results$Speedup <- results$R_Time_ms / results$Cpp_Time_ms
+
+
+
+
+knitr::kable(
+  results,
+  digits = 4,
+  caption = "Performance Comparison of C++ and R Implementations"
+)
+```
+
+## Problem 1(e)
+
+Rcpp improves computational performance for all three vector lengths, achieving speedups of approximately 5.39, 3.30, and 4.19 times, respectively. This improvement is likely due to efficient C++ loops and reduced intermediate vector allocation. Although the absolute execution time savings increase with vector length, the relative speedup does not increase monotonically.
+
+Overall, Rcpp is consistently faster than base R in this experiment.
+
+## Problem 2(a)
+
+```{r}
+source("waldCI.R")
+library(parallel)
+isClass("waldCI")
+```
+
+```{r}
+library(parallel)
+
+# Define
+setClass(
+  "bootstrapWaldCI",
+  contains = "waldCI",
+  slots = c(
+    data = "data.frame",
+    statistic = "function",
+    reps = "numeric",
+    compute = "character"
+  )
+)
+# Validator
+setValidity("bootstrapWaldCI", function(object) {
+  
+  if (nrow(object@data) < 2) {
+    return("Data must contain at least two observations.")
+  }
+  
+  if (!is_scalar(object@reps) ||
+      object@reps < 2 ||
+      object@reps != floor(object@reps)) {
+    return("Reps must be an integer greater than or equal to 2.")
+  }
+  
+  if (length(object@compute) != 1 ||
+      !object@compute %in% c("serial", "parallel")) {
+    return("Invalid computation method.")
+  }
+  
+  return(TRUE)
+})
+# one bootstrap replication
+bootstrap_once <- function(i, data, statistic) {
+  n <- nrow(data)
+  index <- sample.int(n, size = n, replace = TRUE)
+  boot_data <- data[index, , drop = FALSE]
+  
+  result <- statistic(boot_data)
+  
+  if (!is.numeric(result) || length(result) != 1 ||
+      !is.finite(result)) {
+    stop("Statistic must return a finite numeric scalar.")
+  }
+  
+  return(result)
+}
+
+# multiple bootstrap replications
+run_bootstrap <- function(data, statistic, reps, compute) {
+  
+  if (compute == "serial") {
+    results <- lapply(
+      seq_len(reps),
+      bootstrap_once,
+      data = data,
+      statistic = statistic
+    )
+    
+  } else {
+    cl <- makeCluster(2)
+    on.exit(stopCluster(cl))
+    
+    clusterSetRNGStream(
+      cl,
+      iseed = sample.int(.Machine$integer.max, 1)
+    )
+    
+    results <- parLapply(
+      cl,
+      seq_len(reps),
+      bootstrap_once,
+      data = data,
+      statistic = statistic
+    )
+  }
+  
+  return(unlist(results))
+}
+
+# Custom constructor
+makeBootstrapCI <- function(statistic, data,
+                            reps = 100,
+                            level = 0.95,
+                            compute = "serial") {
+  
+  compute <- match.arg(compute, c("serial", "parallel"))
+  
+# Validate inputs
+  if (!is.function(statistic)) {
+    stop("Statistic must be a function.")
+  }
+  
+  if (!is.data.frame(data) || nrow(data) < 2) {
+    stop("Data must contain at least two rows.")
+  }
+  
+  if (!is_scalar(reps) || reps < 2 ||
+      reps != floor(reps)) {
+    stop("Invalid number of replications.")
+  }
+  
+  if (!is_scalar(level) || level <= 0 || level >= 1) {
+    stop("Invalid confidence level.")
+  }
+  
+# Calculate the point estimate
+  estimate <- statistic(data)
+  
+  if (!is_scalar(estimate)) {
+    stop("Statistic must return a finite numeric scalar.")
+  }
+  boot_results <- run_bootstrap(
+    data = data,
+    statistic = statistic,
+    reps = reps,
+    compute = compute
+  )
+  boot_se <- sd(boot_results)
+  
+  # Create the object
+  obj <- new(
+    "bootstrapWaldCI",
+    mean = estimate,
+    sterr = boot_se,
+    level = level,
+    data = data,
+    statistic = statistic,
+    reps = reps,
+    compute = compute
+  )
+  validObject(obj)
+  return(obj)
+}
+# Define the rebootstrap method
+setGeneric("rebootstrap", function(x) {
+  standardGeneric("rebootstrap")
+})
+
+setMethod(
+  "rebootstrap",
+  "bootstrapWaldCI",
+  function(x) {
+    makeBootstrapCI(
+      statistic = x@statistic,
+      data = x@data,
+      reps = x@reps,
+      level = x@level,
+      compute = x@compute
+    )
+  }
+)
+```
+
+The `bootstrapWaldCI` class successfully inherits from `waldCI`, retaining its three original slots and adding four new slots for bootstrap computation. The `rebootstrap()` generic is also successfully registered.
+
+## Problem 2(b)
+
+```{r}
+set.seed(506)
+
+# Create a bootstrap confidence interval
+ci1 <- makeBootstrapCI(
+  function(x) mean(x$y),
+  ggplot2::diamonds,
+  reps = 1000
+)
+# confidence interval
+ci1
+
+rebootstrap(ci1)
+
+# Compare serial and parallel computation
+
+# Serial computation
+set.seed(506)
+
+serial_time <- system.time({
+  ci1_serial <- makeBootstrapCI(
+    function(x) mean(x$y),
+    ggplot2::diamonds,
+    reps = 1000,
+    compute = "serial"
+  )
+})
+
+# Parallel computation
+set.seed(506)
+
+parallel_time <- system.time({
+  ci1_parallel <- makeBootstrapCI(
+    function(x) mean(x$y),
+    ggplot2::diamonds,
+    reps = 1000,
+    compute = "parallel"
+  )
+})
+
+ci1_serial
+ci1_parallel
+
+# performance comparison table
+results <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Elapsed_Time = c(
+    serial_time["elapsed"],
+    parallel_time["elapsed"]
+  )
+)
+
+# Display
+knitr::kable(
+  results,
+  digits = 4,
+  col.names = c("Method", "Elapsed Time (seconds)"),
+  caption = "Performance Comparison for the Diamonds Dataset"
+)
+
+# Calculate speedup
+speedup <- serial_time["elapsed"] /
+  parallel_time["elapsed"]
+
+speedup
+```
