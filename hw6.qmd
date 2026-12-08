@@ -387,3 +387,291 @@ speedup <- serial_time["elapsed"] /
 
 speedup
 ```
+
+All bootstrap methods produce the same point estimate of 5.734526, while the bootstrap standard errors differ slightly due to random resampling. Serial computation takes 1.699 seconds, whereas parallel computation takes 6.303 seconds, resulting in a speedup of 0.27.
+
+Parallel computation is slower in this experiment, likely because the overhead of creating workers and transferring data outweighs the computational benefits of parallelization.
+
+## Problem 2(c)
+
+```{r}
+
+# Define the statistic function
+dispCoef <- function(data) {
+  model <- lm(mpg ~ cyl + disp + wt, data = data)
+  return(coef(model)["disp"])
+}
+set.seed(506)
+# Create a bootstrap confidence interval
+ci2 <- makeBootstrapCI(
+  dispCoef,
+  mtcars,
+  reps = 1000
+)
+ci2
+# a new bootstrap
+rebootstrap(ci2)
+
+# Serial computation
+set.seed(506)
+
+serial_time2 <- system.time({
+  ci2_serial <- makeBootstrapCI(
+    dispCoef,
+    mtcars,
+    reps = 1000,
+    compute = "serial"
+  )
+})
+
+# Parallel computation
+set.seed(506)
+
+parallel_time2 <- system.time({
+  ci2_parallel <- makeBootstrapCI(
+    dispCoef,
+    mtcars,
+    reps = 1000,
+    compute = "parallel"
+  )
+})
+
+ci2_serial
+ci2_parallel
+
+#a performance comparison table
+results2 <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Elapsed_Time = c(
+    serial_time2["elapsed"],
+    parallel_time2["elapsed"]
+  )
+)
+
+# Display
+knitr::kable(
+  results2,
+  digits = 4,
+  col.names = c("Method", "Elapsed Time (seconds)"),
+  caption = "Performance Comparison for the mtcars Dataset"
+)
+
+# Calculate speedup
+speedup2 <- serial_time2["elapsed"] /
+  parallel_time2["elapsed"]
+
+speedup2
+```
+
+All bootstrap methods produce the same estimated coefficient of 0.007473 for `disp`, while the bootstrap standard errors differ slightly due to random resampling. The approximate 95% confidence interval contains zero, suggesting that the coefficient is not statistically significant. Serial computation takes 0.191 seconds, whereas parallel computation takes 0.314 seconds, resulting in a speedup of 0.61. Parallel computation is slower in this experiment, likely because the overhead of creating workers outweighs its computational benefits for this small dataset.
+
+## Problem 3(a)
+
+```{r}
+source("generate_data..R")
+ls()
+```
+
+```{r}
+# Check
+dim(df)
+names(df)
+str(df)
+head(df)
+```
+
+```{r}
+#install.packages("lme4")
+```
+
+```{r}
+
+library(lme4)
+library(dplyr)
+library(ggplot2)
+
+# Select the required variables
+df_model <- df %>%
+  select(
+    country,
+    completed_course,
+    prior_gpa,
+    forum_posts,
+    quiz_attempts,
+    device_type
+  )
+# Standardize predictors within each country
+df_model <- df_model %>%
+  group_by(country) %>%
+  mutate(
+    across(
+      c(prior_gpa, forum_posts, quiz_attempts),
+      ~ as.numeric(scale(.x))
+    )
+  ) %>%
+  ungroup()
+# Split the data
+country_data <- split(df_model, df_model$country)
+# fit the model
+fit_country <- function(data) {
+  glmer(
+    completed_course ~ prior_gpa + forum_posts +
+      quiz_attempts + (1 | device_type),
+    data = data,
+    family = binomial(link = "logit")
+  )
+}
+
+
+fit_and_time <- function(data) {
+  
+  runtime <- system.time({
+    model <- fit_country(data)
+    coefficient <- fixef(model)["forum_posts"]
+  })
+  
+  data.frame(
+    Coefficient = unname(coefficient),
+    Elapsed_Time = unname(runtime["elapsed"])
+  )
+}
+
+
+
+
+total_serial_time <- system.time({
+  results_a <- lapply(country_data, fit_and_time)
+  
+  results_a <- bind_rows(
+    results_a,
+    .id = "Country"
+  )
+})
+
+# results
+knitr::kable(
+  results_a,
+  digits = 4,
+  col.names = c(
+    "Country",
+    "Forum Posts Coefficient",
+    "Elapsed Time (seconds)"
+  ),
+  caption = "Model Results and Running Time by Country"
+)
+
+#serial running time
+total_serial_time["elapsed"]
+# Visualize the estimated coefficients
+ggplot(
+  results_a,
+  aes(
+    x = reorder(Country, Coefficient),
+    y = Coefficient
+  )
+) +
+  geom_point(size = 3, color = "steelblue") +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  coord_flip() +
+  labs(
+    title = "Estimated Forum Posts Coefficients by Country",
+    x = "Country",
+    y = "Estimated Coefficient"
+  ) +
+  theme_minimal()
+```
+
+The estimated coefficients for forum posts are positive across all six country groups, ranging from 0.1747 to 0.1916. This suggests that greater forum participation is associated with higher odds of course completion, controlling for the other predictors and device-level random effects. Nigeria has the largest estimated coefficient, while Lithuania has the smallest. The total serial running time is 127.729 seconds, with substantial variation in computation time across country groups.
+
+## Problem 3(b)
+
+```{r}
+library(parallel)
+
+# Detect available CPU cores
+n_cores <- max(1, min(6, detectCores() - 1))
+
+# Arrange countries by their serial running times
+country_order <- results_a$Country[
+  order(results_a$Elapsed_Time, decreasing = TRUE)
+]
+
+country_data_b <- country_data[country_order]
+
+# parallel processing
+total_parallel_time <- system.time({
+  
+  results_b <- mclapply(
+    country_data_b,
+    fit_and_time,
+    mc.cores = n_cores,
+    mc.preschedule = FALSE
+  )
+  
+  results_b <- bind_rows(
+    results_b,
+    .id = "Country"
+  )
+})
+
+
+
+# Arrange results in the same order as part (a)
+results_b <- results_b[
+  match(results_a$Country, results_b$Country),
+]
+
+
+
+# Compare estimated coefficients
+comparison <- data.frame(
+  Country = results_a$Country,
+  Serial = results_a$Coefficient,
+  Parallel = results_b$Coefficient
+)
+knitr::kable(
+  comparison,
+  digits = 6,
+  caption = "Comparison of Serial and Parallel Estimates"
+)
+
+# Check whether the coefficients match
+all.equal(
+  results_a$Coefficient,
+  results_b$Coefficient
+)
+
+# Compare total running times
+time_comparison <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Elapsed_Time = c(
+    total_serial_time["elapsed"],
+    total_parallel_time["elapsed"]
+  )
+)
+
+knitr::kable(
+  time_comparison,
+  digits = 3,
+  col.names = c("Method", "Elapsed Time (seconds)"),
+  caption = "Performance Comparison of Serial and Parallel Computing"
+)
+
+# Calculate speedup
+speedup3 <- unname(
+  total_serial_time["elapsed"] /
+    total_parallel_time["elapsed"]
+)
+
+speedup3
+# Calculate percentage reduction in running time
+time_reduction <- (1 - 1 / speedup3) * 100
+
+
+time_reduction
+```
+
+The serial and parallel implementations produce identical coefficient estimates within numerical tolerance, as confirmed by `all.equal()` returning `TRUE`. Parallel computation reduces the total running time from 127.729 seconds to 64.899 seconds, achieving a speedup of 1.97 and a 49.19% reduction in execution time. Unlike the previous bootstrap examples, parallel processing improves performance in this case because the computational cost of fitting large mixed-effects models outweighs the parallelization overhead.
